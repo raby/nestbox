@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Schema is the DDL for the outbox table. Apply it with your migration tool, or run it once at
@@ -25,6 +26,9 @@ CREATE INDEX IF NOT EXISTS idx_outbox_unpublished ON outbox (occurred_at) WHERE 
 `
 
 const (
+	// pruneSQL measures age with the database clock, the same clock that stamped published_at.
+	pruneSQL = `DELETE FROM outbox WHERE published_at < now() - make_interval(secs => $1)`
+
 	claimBatchSQL = `SELECT id, aggregate_type, aggregate_id, event_type, payload, occurred_at
 FROM outbox
 WHERE published_at IS NULL
@@ -106,4 +110,19 @@ func (s *PostgresStore) Drain(ctx context.Context, batch int, h Handler) (int, e
 		return 0, fmt.Errorf("commit: %w", err)
 	}
 	return len(events), nil
+}
+
+// Prune deletes events that were published more than olderThan ago and returns how many it removed.
+// nestbox never deletes anything on its own, so without a periodic Prune (a cron job, or a ticker in
+// the worker) the table grows forever; the partial index keeps the claim query fast either way.
+// Unpublished events are never touched. olderThan must not be negative.
+func (s *PostgresStore) Prune(ctx context.Context, olderThan time.Duration) (int64, error) {
+	if olderThan < 0 {
+		return 0, fmt.Errorf("nestbox: prune: olderThan must not be negative, got %v", olderThan)
+	}
+	res, err := s.db.ExecContext(ctx, pruneSQL, olderThan.Seconds())
+	if err != nil {
+		return 0, fmt.Errorf("prune: %w", err)
+	}
+	return res.RowsAffected()
 }

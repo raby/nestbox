@@ -2,7 +2,7 @@
 
 # Build the worker and producer. They live in the example module (which brings the Postgres driver);
 # the root nestbox library module it depends on is dependency-free and resolved by a local replace.
-FROM golang:1.23 AS build
+FROM golang:1.26 AS build
 WORKDIR /src
 COPY . .
 WORKDIR /src/example

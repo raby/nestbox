@@ -126,3 +126,39 @@ func TestPostgresDrainRollsBackWholeBatchOnHandlerError(t *testing.T) {
 		t.Fatalf("%d rows unpublished after failure, want 2", c)
 	}
 }
+
+func TestPostgresPruneDeletesOnlyOldPublishedEvents(t *testing.T) {
+	db := openTestDB(t)
+	appendN(t, db, 4)
+	ctx := context.Background()
+
+	// Publish three of the four (leaving one unpublished), then backdate one published event well
+	// past the cut-off.
+	store := nestbox.NewPostgresStore(db)
+	if _, err := store.Drain(ctx, 3, nestbox.HandlerFunc(func(context.Context, nestbox.Event) error { return nil })); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE outbox SET published_at = now() - interval '2 hours'
+		WHERE id = (SELECT id FROM outbox WHERE published_at IS NOT NULL LIMIT 1)`); err != nil {
+		t.Fatalf("backdate: %v", err)
+	}
+
+	n, err := store.Prune(ctx, time.Hour)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("pruned %d rows, want 1 (only the event published 2h ago)", n)
+	}
+	var left int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM outbox`).Scan(&left); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if left != 3 || unpublishedCount(t, db) != 1 {
+		t.Fatalf("%d rows left (%d unpublished), want 3 left with the unpublished one kept", left, unpublishedCount(t, db))
+	}
+
+	if _, err := store.Prune(ctx, -time.Second); err == nil {
+		t.Fatal("prune with a negative age succeeded, want an error")
+	}
+}

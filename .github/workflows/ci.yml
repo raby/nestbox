@@ -1,0 +1,56 @@
+name: CI
+
+# Every push and pull request: formatting, vet and the race-enabled unit tests for the library, then the
+# example module's Postgres integration and concurrency tests against a real database. Runs on the two
+# Go releases the Go team supports (stable and oldstable), which is what go.mod's `go` line promises.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        go: [stable, oldstable]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nestbox
+          POSTGRES_PASSWORD: nestbox
+          POSTGRES_DB: nestbox
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U nestbox"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://nestbox:nestbox@localhost:5432/nestbox?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: example/go.sum
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          [ -z "$unformatted" ] || { echo "::error::not gofmt-formatted:"; echo "$unformatted"; exit 1; }
+      - name: Library — vet and unit tests
+        run: go vet ./... && go test -race -count=1 ./...
+      - name: Library stays dependency-free
+        run: |
+          [ ! -f go.sum ] && ! grep -q '^require' go.mod || { echo "::error::the root module must not depend on anything"; exit 1; }
+      - name: Example — vet and Postgres integration tests
+        working-directory: example
+        run: go vet ./... && go test -race -count=1 -v ./... 2>&1 | tee test.log; test ${PIPESTATUS[0]} -eq 0
+      - name: The integration tests really ran (not skipped)
+        working-directory: example
+        run: |
+          ! grep -q -- '--- SKIP' test.log || { echo "::error::integration tests skipped; DATABASE_URL not reaching Postgres?"; exit 1; }
