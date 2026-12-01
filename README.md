@@ -1,5 +1,6 @@
 # nestbox
 
+[![CI](https://github.com/raby/nestbox/actions/workflows/ci.yml/badge.svg)](https://github.com/raby/nestbox/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/raby/nestbox.svg)](https://pkg.go.dev/github.com/raby/nestbox)
 
 A tiny, **zero-dependency** [transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html) for Postgres, in Go.
@@ -85,12 +86,13 @@ A few things worth knowing before you run this in anger:
   connection, and the VACUUM horizon) for as long as delivery takes, so keep handlers fast and lower
   the batch size if a handler does slow per-event I/O. This is the deliberate trade for the clean
   all-or-nothing rollback.
-- **Prune published rows.** nestbox never deletes anything; the partial index keeps the claim query
-  fast regardless, but the table grows forever otherwise. Run a periodic sweep, e.g.
-  `DELETE FROM outbox WHERE published_at < now() - interval '7 days'`.
-- **Drain errors retry on the next tick.** A database outage logs one error per interval and retries;
-  there is no exponential backoff, so widen the interval (or wrap the logger) if a sustained outage is
-  noisy.
+- **Prune published rows.** nestbox never deletes anything on its own; the partial index keeps the
+  claim query fast regardless, but the table grows forever otherwise. Call
+  `store.Prune(ctx, 7*24*time.Hour)` periodically (a cron job, or a ticker beside the relay) to delete
+  events published more than a week ago. Unpublished events are never touched.
+- **Drain errors back off.** A failed drain (a database outage, say) is logged and retried after the
+  interval, then twice that, then four times, up to `WithMaxBackoff` (30s by default); the first
+  successful drain resets it. The relay never gives up on its own; cancel its context to stop it.
 
 ## Payload
 
@@ -124,6 +126,10 @@ DATABASE_URL=postgres://nestbox:nestbox@localhost:5432/nestbox?sslmode=disable g
 ```
 
 The integration tests skip unless `DATABASE_URL` is set, so both commands stay green without a database.
+CI runs both, with a Postgres service, on the two supported Go releases, and fails if the integration
+tests were skipped. nestbox needs Go 1.26 or later.
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## License
 
