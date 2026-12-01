@@ -1,5 +1,7 @@
 # nestbox
 
+[![Go Reference](https://pkg.go.dev/badge/github.com/raby/nestbox.svg)](https://pkg.go.dev/github.com/raby/nestbox)
+
 A tiny, **zero-dependency** [transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html) for Postgres, in Go.
 
 Write your event in the **same transaction** as the business change that caused it, and a relay delivers
