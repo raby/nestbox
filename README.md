@@ -55,6 +55,9 @@ relay.Run(ctx) // blocks until ctx is cancelled; run several for throughput
 - **At-least-once.** A drain locks a batch, delivers it, and marks it published in one transaction. If
   the handler fails, the transaction rolls back and the batch is retried later — so handlers must be
   **idempotent**.
+- **A poison event can be parked, not lost.** With `WithMaxAttempts(n)`, an event whose handler has
+  failed `n` times is set aside so the events behind it flow again. It stays in the table, with its
+  attempt count and last error, until you requeue it.
 - **Safe to run concurrently.** `FOR UPDATE SKIP LOCKED` hands each relay a disjoint set of rows, so
   horizontal scaling is just running more workers. No leader election, no partitioning.
 - **Best-effort FIFO, not a total order.** A single drain claims and delivers oldest-first
@@ -93,6 +96,17 @@ A few things worth knowing before you run this in anger:
 - **Drain errors back off.** A failed drain (a database outage, say) is logged and retried after the
   interval, then twice that, then four times, up to `WithMaxBackoff` (30s by default); the first
   successful drain resets it. The relay never gives up on its own; cancel its context to stop it.
+- **Park poison events.** An event the handler can never accept fails its batch on every drain and
+  holds up everything behind it. Every failure is counted (`attempts`, `last_error` on the row);
+  with `NewPostgresStore(db, nestbox.WithMaxAttempts(5))` the fifth failure parks it, and drains skip
+  it from then on. Parking is off by default, so a store without the option retries forever, as
+  before. Watch `store.Parked(ctx, 100)` (alert when it isn't empty), fix the cause, then
+  `store.Requeue(ctx, ids...)` puts the events back in line with their count cleared. Parked events
+  are never pruned.
+
+  Pick the limit with outages in mind: a destination that is down fails every event, so a low limit
+  would park healthy events too. Requeue brings them back, but a limit comfortably above a normal
+  outage's worth of drains avoids the round trip.
 
 ## Payload
 
@@ -103,8 +117,11 @@ JSON-equal to what you appended, not byte-identical. If you need byte-exact payl
 
 ## Schema
 
-`nestbox.Schema` holds the DDL (an `outbox` table plus a partial index on undelivered rows). Apply it
-with your migration tool, or run it once at startup as the example worker does.
+`nestbox.Schema` holds the DDL (an `outbox` table plus a partial index on rows waiting for delivery).
+Apply it with your migration tool, or run it at startup as the example worker does. Every statement is
+idempotent, and running it against a 0.1 or 0.2 table upgrades it in place: three columns are added
+(`attempts`, `last_error`, `parked_at`) and the old index is replaced by one that also leaves out
+parked rows.
 
 ## Project layout
 
