@@ -72,3 +72,32 @@ func ExamplePostgresStore_Prune() {
 	}
 	log.Printf("pruned %d published events", n)
 }
+
+func ExampleWithMaxAttempts() {
+	var db *sql.DB
+
+	// Park an event after five failed deliveries, so one event the handler can never accept stops
+	// holding up the rest of the outbox. Without the option, failures retry forever.
+	store := nestbox.NewPostgresStore(db, nestbox.WithMaxAttempts(5))
+	_ = store
+}
+
+func ExamplePostgresStore_Parked() {
+	var db *sql.DB
+	store := nestbox.NewPostgresStore(db, nestbox.WithMaxAttempts(5))
+	ctx := context.Background()
+
+	// Check for parked events (alert on any), and once the cause is fixed, put them back in line.
+	parked, err := store.Parked(ctx, 100)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ids := make([]string, len(parked))
+	for i, p := range parked {
+		log.Printf("parked %s (%s) after %d attempts: %s", p.ID, p.Type, p.Attempts, p.LastError)
+		ids[i] = p.ID
+	}
+	if _, err := store.Requeue(ctx, ids...); err != nil {
+		log.Fatal(err)
+	}
+}
